@@ -17,7 +17,6 @@
 
 #define PKT_HEADER_MAGIC_BYTES                  0x21544b50
 #define PKT_HEADER_MAGIC_SIZE                   0x04
-#define PKT_HEADER_SECTION_DIVIDER              0x3a
 #define PKT_HEADER_OFFSET_ENTRY_BYTES           (sizeof(U8) + sizeof(U16))        // 3 bytes (24 bits)
 
 #define BYTE                                uint8_t             // 0
@@ -213,16 +212,19 @@ private:                                                                        
                 byte_offset += alloc_size;                                                                                              \
             }                                                                                                                           \
         }                                                                                                                               \
-        PKTFormatConverter::pack_byte(PKT_HEADER_SECTION_DIVIDER, &_to);                                                                \
         return _to;                                                                                                                     \
     }                                                                                                                                   \
-    static Header_OffsetMap _deserialize_header(PKTByteVector *p_data) {                                                                \
+    static Header_OffsetMap _deserialize_header(PKTByteVector *p_data, U64 &p_header_end) {                                             \
         Header_OffsetMap ret;                                                                                                           \
-        if (!p_data->contains(PKT_HEADER_SECTION_DIVIDER)) {                                                                            \
-            return ret;                                                                                                                 \
-        }                                                                                                                               \
-        U64 sep_idx = p_data->find(PKT_HEADER_SECTION_DIVIDER);                                                                         \
-        PKTByteVector header_subdata = p_data->subv(PKT_HEADER_MAGIC_SIZE, sep_idx);                                                    \
+        U64 header_end = PKT_HEADER_MAGIC_SIZE;\
+        for (const auto &_pair : _byte_procs) {\
+            const ByteProcessor<m_class> &proc = _pair.second;\
+            if (proc.is_vec() || (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR)) {\
+                header_end += PKT_HEADER_OFFSET_ENTRY_BYTES;\
+            }\
+        }\
+        p_header_end = header_end;                                                                                                      \
+        PKTByteVector header_subdata = p_data->subv(PKT_HEADER_MAGIC_SIZE, header_end);                                                 \
         U64 serialized_data_size = header_subdata.size();                                                                               \
         U8 entry_count = U8(serialized_data_size / PKT_HEADER_OFFSET_ENTRY_BYTES);                                                      \
         if (serialized_data_size % PKT_HEADER_OFFSET_ENTRY_BYTES != 0) {                                                                \
@@ -252,11 +254,11 @@ public:                                                                         
         if (_magic != PKT_HEADER_MAGIC_BYTES) {                                                                                         \
             return; /* stderr */                                                                                                        \
         }                                                                                                                               \
-        Header_OffsetMap offsets = _deserialize_header(p_data);                                                                         \
+        U64 header_end;                                                                                                                 \
+        Header_OffsetMap offsets = _deserialize_header(p_data, header_end);                                                             \
         U64 _Max = p_data->size();                                                                                                      \
-        U64 _Sep = p_data->find(PKT_HEADER_SECTION_DIVIDER);                                                                            \
         U16 byte_offset = 0;                                                                                                            \
-        PKTByteVector struct_data = p_data->subv(_Sep + 1, _Max);                                                                       \
+        PKTByteVector struct_data = p_data->subv(header_end, _Max);                                                                     \
         for (auto &_pair : _byte_procs) {                                                                                               \
             U16 var_len = 0;                                                                                                            \
             if (offsets.count(_pair.first)) {                                                                                           \
@@ -313,7 +315,6 @@ private:
 #define PKT_CREATE_SUBPACK_PROPERTY(m_class, m_sub, m_prop)                                                                             \
 private:                                                                                                                                \
     m_sub _prop_##m_prop;\
-    inline const m_sub &get_##m_prop##_c() { return _prop_##m_prop; }\
     void __sub_serialize_##m_prop(PKTByteVector *p_dest) {                                                                              \
         m_sub::serialize(&_prop_##m_prop, p_dest);                                                                                      \
     }                                                                                                                                   \
@@ -323,6 +324,7 @@ private:                                                                        
 public:\
     inline void set_##m_prop(const m_sub &p_V) { _prop_##m_prop = p_V; }\
     inline m_sub &get_##m_prop() { return _prop_##m_prop; } \
+    inline const m_sub &get_##m_prop##_c() const { return _prop_##m_prop; }\
 
 #define PKT_CREATE_SUBPACK_PROPERTY_VEC(m_class, m_sub, m_prop)                                                                         \
 private:\
@@ -411,6 +413,7 @@ struct __PKT_SubBinds {
 public:                                                                                                                                 \
     inline void set_##m_Prop(const POOLSTR &p_V) { _prop_##m_Prop = p_V; }                                                              \
     inline POOLSTR *get_##m_Prop() { return &_prop_##m_Prop; }                                                                          \
+    inline const POOLSTR &get_##m_Prop##_refc() const { return _prop_##m_Prop; }                                                        \
 
 
 #define PKT_CREATE_PROPERTY_VEC(m_Type, m_Prop)                                                                                         \
@@ -418,6 +421,7 @@ public:                                                                         
 public:                                                                                                                                 \
     inline void set_##m_Prop(const std::vector<m_Type> &p_V) { _prop_##m_Prop = p_V; }                                                  \
     inline std::vector<m_Type> *get_##m_Prop() { return &_prop_##m_Prop; }                                                              \
+    inline const std::vector<m_Type> &get_##m_Prop##_refc() const { return _prop_##m_Prop; }                                            \
 
     
 // internal bind macros
