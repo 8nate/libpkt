@@ -15,9 +15,9 @@
 #include <unordered_map>
 
 
-#define PKT_HEADER_MAGIC_BYTES                  0x21544b50
-#define PKT_HEADER_MAGIC_SIZE                   0x04
-#define PKT_HEADER_OFFSET_ENTRY_BYTES           (sizeof(U8) + sizeof(U16))        // 3 bytes (24 bits)
+#define PKT_HEADER_MAGIC_BYTES              0x21544b50
+#define PKT_HEADER_MAGIC_SIZE               0x04
+#define PKT_HEADER_OFFSET_ENTRY_BYTES       (sizeof(U8) + sizeof(U16))        // 3 bytes (24 bits)
 
 #define BYTE                                uint8_t             // 0
 #define STR                                 std::string         // 1
@@ -63,9 +63,8 @@ private:
 
 public:
     inline PKTByteVector() { }
-    inline PKTByteVector(const size_type &p_size) {
-        _data.reserve(p_size);
-    }
+    inline PKTByteVector(const size_type &p_size) { _data.reserve(p_size); }
+    inline PKTByteVector(const std::vector<BYTE> &p_base) { _data = p_base; }
 
     inline static PKTByteVector onebyte(const BYTE &p_Val) {
         PKTByteVector ret;
@@ -203,9 +202,9 @@ private:                                                                        
             }                                                                                                                           \
             else {                                                                                                                      \
                 if (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR) {                                 \
-                    U16 alloc_end = byte_offset;\
-                    if (alloc_size > 0)\
-                        alloc_end += alloc_size - 1;\
+                    U16 alloc_end = byte_offset;                                                                                        \
+                    /*if (alloc_size > 0) {}*/                                                                                          \
+                    alloc_end += alloc_size - 1;                                                                                        \
                     PKTFormatConverter::pack_byte(slot, &_to);                                                                          \
                     PKTFormatConverter::pack_u16(alloc_end, &_to);                                                                      \
                 }                                                                                                                       \
@@ -290,7 +289,11 @@ public:\
         for (int i = 0; i < _prop_binds.size(); i++) {\
             delete _prop_binds[i];\
         }\
+        for (int i = 0; i < _sub_binds.size(); i++) {\
+            delete _sub_binds[i];\
+        }\
         _prop_binds.clear();\
+        _sub_binds.clear();\
     }\
 public:\
     static U16 struct_size_static() { return m_sub::_struct_length; }\
@@ -989,13 +992,15 @@ inline STR PKTFormatConverter::unpack_str(PKTByteVector *p_data, const U64 &p_le
 
 inline POOLSTR PKTFormatConverter::unpack_poolstr(PKTByteVector *p_data, const U64 &p_len, const U64 &p_offset) {
 
-    if (!p_len)
+    if (!p_len || (p_offset + p_len) > p_data->size())
         return POOLSTR();
 
     POOLSTR vec;
     STR _elem;
     U16 _elem_idx = 0;
+
     for (int i = 0; i < p_len; i++) {
+
         const BYTE &b = p_data->at(p_offset + i);
         if (b != (BYTE) 0x0) {
             _elem.push_back((const char) b);
