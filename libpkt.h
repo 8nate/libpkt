@@ -17,7 +17,7 @@
 
 #define PKT_HEADER_MAGIC_BYTES              0x21544b50
 #define PKT_HEADER_MAGIC_SIZE               0x04
-#define PKT_HEADER_OFFSET_ENTRY_BYTES       (sizeof(U8) + sizeof(U16))        // 3 bytes (24 bits)
+#define PKT_HEADER_OFFSET_ENTRY_BYTES       (sizeof(U8) + sizeof(U32))        // 5 bytes (40 bits)
 
 #define BYTE                                uint8_t             // 0
 #define STR                                 std::string         // 1
@@ -53,6 +53,13 @@
 #define TYPE_F32                            11
 #define TYPE_F64                            12
 
+#ifndef PKT_DEBUG_MESSAGES
+    #define _PKT_PRINTF(fmt, ...)
+    #define _PKT_EPRINTF(fmt, ...)
+#else
+    #define _PKT_PRINTF                 printf
+    #define _PKT_EPRINTF(fmt, ...)      fprintf(stderr, "[PKT_ERROR:]\t\t" fmt "\n", ##__VA_ARGS__)
+#endif
 
 struct PKTByteVector {
 
@@ -144,7 +151,7 @@ public:
             return _Ret;
         }
         if (!VALIDATE_SUB_RANGE(p_Begin, p_End, _Max)) {
-            printf("ERROR: subv(%d, %d, _Max=%d) bad range\n", (int)p_Begin, (int)p_End, (int)_Max);
+            _PKT_EPRINTF("subv(%d, %d, _Max=%d) bad range\n", (int)p_Begin, (int)p_End, (int)_Max);
             return _Ret;
         }
         for (size_type _Idx=0; _Idx<p_End-p_Begin; _Idx++) {
@@ -168,7 +175,7 @@ protected:                                                                      
     static std::vector<PropertyBinds<m_class> *> _prop_binds;                                                                           \
     static std::vector<__PKT_SubBinds<m_class> *> _sub_binds;                                                                           \
     static std::map<U8, ByteProcessor<m_class>> _byte_procs;                                                                            \
-    typedef std::unordered_map<U8, U16> Header_OffsetMap;                                                                               \
+    typedef std::unordered_map<U8, U32> Header_OffsetMap;                                                                               \
 public:                                                                                                                                 \
     static void bind_structure() {                                                                                                      \
         static bool initialized;                                                                                                        \
@@ -188,25 +195,25 @@ private:                                                                        
     static PKTByteVector _generate_header(m_class *p_obj) {                                                                             \
         PKTByteVector _to;                                                                                                              \
         PKTFormatConverter::pack_u32(PKT_HEADER_MAGIC_BYTES, &_to);                                                                     \
-        U16 byte_offset = 0;                                                                                                            \
+        U32 byte_offset = 0;                                                                                                            \
         for (const auto &_pair : _byte_procs) {                                                                                         \
             const U8 slot = _pair.first;                                                                                                \
             const ByteProcessor<m_class> &proc = _pair.second;                                                                          \
-            U16 alloc_size = (U16)proc.get_alloc_size(p_obj);                                                                           \
+            U32 alloc_size = (U32) proc.get_alloc_size(p_obj);                                                                          \
             if (proc.is_vec()) {                                                                                                        \
-                U16 elem_count = proc.get_vec_element_count(p_obj);                                                                     \
-                U16 vec_alloc_end = byte_offset + (elem_count * alloc_size) - 1;                                                        \
+                U32 elem_count = proc.get_vec_element_count(p_obj);                                                                     \
+                U32 vec_alloc_end = byte_offset + (elem_count * alloc_size) - 1;                                                        \
                 PKTFormatConverter::pack_byte(slot, &_to);                                                                              \
-                PKTFormatConverter::pack_u16(vec_alloc_end, &_to);                                                                      \
+                PKTFormatConverter::pack_u32(vec_alloc_end, &_to);                                                                      \
                 byte_offset += elem_count * alloc_size;                                                                                 \
             }                                                                                                                           \
             else {                                                                                                                      \
                 if (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR) {                                 \
-                    U16 alloc_end = byte_offset;                                                                                        \
+                    U32 alloc_end = byte_offset;                                                                                        \
                     /*if (alloc_size > 0) {}*/                                                                                          \
                     alloc_end += alloc_size - 1;                                                                                        \
                     PKTFormatConverter::pack_byte(slot, &_to);                                                                          \
-                    PKTFormatConverter::pack_u16(alloc_end, &_to);                                                                      \
+                    PKTFormatConverter::pack_u32(alloc_end, &_to);                                                                      \
                 }                                                                                                                       \
                 byte_offset += alloc_size;                                                                                              \
             }                                                                                                                           \
@@ -215,25 +222,26 @@ private:                                                                        
     }                                                                                                                                   \
     static Header_OffsetMap _deserialize_header(PKTByteVector *p_data, U64 &p_header_end) {                                             \
         Header_OffsetMap ret;                                                                                                           \
-        U64 header_end = PKT_HEADER_MAGIC_SIZE;\
-        for (const auto &_pair : _byte_procs) {\
-            const ByteProcessor<m_class> &proc = _pair.second;\
-            if (proc.is_vec() || (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR)) {\
-                header_end += PKT_HEADER_OFFSET_ENTRY_BYTES;\
-            }\
-        }\
+        U64 header_end = PKT_HEADER_MAGIC_SIZE;                                                                                         \
+        for (const auto &_pair : _byte_procs) {                                                                                         \
+            const ByteProcessor<m_class> &proc = _pair.second;                                                                          \
+            if (proc.is_vec() || (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR)) {                  \
+                header_end += PKT_HEADER_OFFSET_ENTRY_BYTES;                                                                            \
+            }                                                                                                                           \
+        }                                                                                                                               \
         p_header_end = header_end;                                                                                                      \
         PKTByteVector header_subdata = p_data->subv(PKT_HEADER_MAGIC_SIZE, header_end);                                                 \
         U64 serialized_data_size = header_subdata.size();                                                                               \
         U8 entry_count = U8(serialized_data_size / PKT_HEADER_OFFSET_ENTRY_BYTES);                                                      \
         if (serialized_data_size % PKT_HEADER_OFFSET_ENTRY_BYTES != 0) {                                                                \
+            _PKT_EPRINTF("_deserialize_header: INVALID OR CORRUPTED PACKET HEADER!\n");                                                 \
             return ret;     /* remember to write stderr func */                                                                         \
         }                                                                                                                               \
         U8 slot, byte_offset = 0;                                                                                                       \
         for (U8 i = 0; i < entry_count; i++) {                                                                                          \
             byte_offset = i * PKT_HEADER_OFFSET_ENTRY_BYTES;                                                                            \
             slot = header_subdata.at(byte_offset + 0);                                                                                  \
-            ret[slot] = PKTFormatConverter::unpack_u16(&header_subdata, byte_offset + 1);                                               \
+            ret[slot] = PKTFormatConverter::unpack_u32(&header_subdata, byte_offset + 1);                                               \
         }                                                                                                                               \
         return ret;                                                                                                                     \
     }                                                                                                                                   \
@@ -256,13 +264,14 @@ public:                                                                         
         U64 header_end;                                                                                                                 \
         Header_OffsetMap offsets = _deserialize_header(p_data, header_end);                                                             \
         U64 _Max = p_data->size();                                                                                                      \
-        U16 byte_offset = 0;                                                                                                            \
+        U32 byte_offset = 0;                                                                                                            \
         PKTByteVector struct_data = p_data->subv(header_end, _Max);                                                                     \
         for (auto &_pair : _byte_procs) {                                                                                               \
-            U16 var_len = 0;                                                                                                            \
+            U32 var_len = 0;                                                                                                            \
             if (offsets.count(_pair.first)) {                                                                                           \
                 var_len = offsets[_pair.first] - byte_offset + 1;                                                                       \
             }                                                                                                                           \
+            /*printf("struct var_len: %d\n", var_len);*/                                                                                \
             ByteProcessor<m_class> &proc = _pair.second;                                                                                \
             proc.deserialize_property(&struct_data, p_obj, &byte_offset, var_len);                                                      \
         }                                                                                                                               \
@@ -270,13 +279,14 @@ public:                                                                         
 private: // reset back to private field
 // PKT_STRUCT() end
 
-#define PKT_SUB(m_sub)\
-private:\
-    static U8 _bound_slot;\
-    static U16 _struct_length;\
-    static std::vector<PropertyBinds<m_sub> *> _prop_binds;\
-    static std::vector<__PKT_SubBinds<m_sub> *> _sub_binds;\
-    static std::map<U8, ByteProcessor<m_sub>> _byte_procs;\
+#define PKT_SUB(m_sub)                                                                                                                  \
+private:                                                                                                                                \
+    static U8 _bound_slot;                                                                                                              \
+    static U32 _struct_length;                                                                                                          \
+    static std::vector<PropertyBinds<m_sub> *> _prop_binds;                                                                             \
+    static std::vector<__PKT_SubBinds<m_sub> *> _sub_binds;                                                                             \
+    static std::map<U8, ByteProcessor<m_sub>> _byte_procs;                                                                              \
+    typedef std::unordered_map<U8, U32> Header_OffsetMap;                                                                               \
 public:\
     static void bind_structure() {\
         static bool bound;\
@@ -296,20 +306,73 @@ public:\
         _sub_binds.clear();\
     }\
 public:\
-    static U16 struct_size_static() { return m_sub::_struct_length; }\
-    U16 struct_size() { return m_sub::_struct_length; }\
-    static void serialize(m_sub *p_obj, PKTByteVector *p_dest){\
-        for (const auto &_It : _byte_procs) {\
-            const ByteProcessor<m_sub> &_proc = _It.second;\
-            _proc.serialize_property(p_obj, p_dest);\
-        }\
-    }\
-    static void deserialize(PKTByteVector *p_data, m_sub *p_obj, U16 *p_byte_offset) {\
-        for (auto &_It : _byte_procs) {\
-            ByteProcessor<m_sub> &_proc = _It.second;\
-            _proc.deserialize_property(p_data, p_obj, p_byte_offset, 0);\
-        }\
-    }\
+    static U32 struct_size_static() { return m_sub::_struct_length; }\
+    U32 struct_size() { return m_sub::_struct_length; }\
+public:\
+/* PKT_SUB/serialize() */                                                                                                               \
+    static void serialize(m_sub *p_obj, PKTByteVector *p_dest){                                                                         \
+        /* gen mini-header */                                                                                                           \
+        U32 byte_offset = 0;                                                                                                            \
+        for (const auto _It : _byte_procs) {                                                                                            \
+            const U8 &slot = _It.first;                                                                                                 \
+            const ByteProcessor<m_sub> &proc = _It.second;                                                                              \
+            U32 alloc_size = (U32) proc.get_alloc_size(p_obj);                                                                          \
+            if (proc.is_vec()) {                                                                                                        \
+                U32 elem_count = proc.get_vec_element_count(p_obj);                                                                     \
+                U32 vec_alloc_end = byte_offset + (elem_count * alloc_size) - 1;                                                        \
+                PKTFormatConverter::pack_byte(slot, p_dest);                                                                            \
+                PKTFormatConverter::pack_u32(vec_alloc_end, p_dest);                                                                    \
+                byte_offset += elem_count * alloc_size;                                                                                 \
+            }                                                                                                                           \
+            else {                                                                                                                      \
+                if (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR) {                                 \
+                    U32 alloc_end = byte_offset;                                                                                        \
+                    alloc_end += alloc_size - 1;                                                                                        \
+                    PKTFormatConverter::pack_byte(slot, p_dest);                                                                        \
+                    PKTFormatConverter::pack_u32(alloc_end, p_dest);                                                                    \
+                }                                                                                                                       \
+                byte_offset += alloc_size;                                                                                              \
+            }                                                                                                                           \
+        }                                                                                                                               \
+        /* serialize data */                                                                                                            \
+        for (const auto &_It : _byte_procs) {                                                                                           \
+            const ByteProcessor<m_sub> &_proc = _It.second;                                                                             \
+            _proc.serialize_property(p_obj, p_dest);                                                                                    \
+        }                                                                                                                               \
+    }                                                                                                                                   \
+public:\
+/* PKT_SUB/deserialize() */                                                                                                             \
+    static void deserialize(PKTByteVector *p_data, m_sub *p_obj, U32 *p_byte_offset) {                                                  \
+        U32 header_end = (*p_byte_offset);                                                                                              \
+        Header_OffsetMap header_offsets;                                                                                                \
+        for (const auto &_It : _byte_procs) {                                                                                           \
+            const ByteProcessor<m_sub> &proc = _It.second;                                                                              \
+            if (proc.is_vec() || (proc.get_property_type() == TYPE_STR || proc.get_property_type() == TYPE_POOLSTR)) {                  \
+                header_end += PKT_HEADER_OFFSET_ENTRY_BYTES;                                                                            \
+            }                                                                                                                           \
+        }                                                                                                                               \
+        PKTByteVector header_subdata = p_data->subv((*p_byte_offset), header_end);                                                      \
+        U64 serialized_data_size = header_subdata.size();                                                                               \
+        U8 entry_count = U8(serialized_data_size / PKT_HEADER_OFFSET_ENTRY_BYTES);                                                      \
+        if (serialized_data_size % PKT_HEADER_OFFSET_ENTRY_BYTES != 0) {                                                                \
+            fprintf(stderr, "_deserialize_header: INVALID OR CORRUPTED SUB HEADER!\n");                                                 \
+        }                                                                                                                               \
+        U8 slot, byte_offset = 0;                                                                                                       \
+        for (U8 i = 0; i < entry_count; i++) {                                                                                          \
+            byte_offset = i * PKT_HEADER_OFFSET_ENTRY_BYTES;                                                                            \
+            slot = header_subdata.at(byte_offset);                                                                                      \
+            header_offsets[slot] = PKTFormatConverter::unpack_u32(&header_subdata, byte_offset + 1);                                    \
+        }                                                                                                                               \
+        (*p_byte_offset) += (entry_count * PKT_HEADER_OFFSET_ENTRY_BYTES);                                                              \
+        U32 var_len = 0;                                                                                                                \
+        for (auto &_It : _byte_procs) {                                                                                                 \
+            if (header_offsets.count(_It.first)) {                                                                                      \
+                var_len = header_offsets[_It.first] + 1 - var_len;                                                                      \
+            }                                                                                                                           \
+            ByteProcessor<m_sub> &_proc = _It.second;                                                                                   \
+            _proc.deserialize_property(p_data, p_obj, p_byte_offset, var_len);                                                          \
+        }                                                                                                                               \
+    }                                                                                                                                   \
 private:
 // PKT_SUB() end
 
@@ -321,7 +384,7 @@ private:                                                                        
     void __sub_serialize_##m_prop(PKTByteVector *p_dest) {                                                                              \
         m_sub::serialize(&_prop_##m_prop, p_dest);                                                                                      \
     }                                                                                                                                   \
-    void __sub_deserialize_##m_prop(PKTByteVector *p_data, U16 *p_byte_offset) {                                                        \
+    void __sub_deserialize_##m_prop(PKTByteVector *p_data, U32 *p_byte_offset) {                                                        \
         m_sub::deserialize(p_data, &_prop_##m_prop, p_byte_offset);                                                                     \
     }                                                                                                                                   \
 public:\
@@ -337,27 +400,27 @@ private:\
             m_sub::serialize(&_Elem, p_dest);\
         }\
     }\
-    void __sub_deserialize_##m_prop##_vec(PKTByteVector *p_data, U16 *p_byte_offset, const U16 &p_var_len) {                            \
+    void __sub_deserialize_##m_prop##_vec(PKTByteVector *p_data, U32 *p_byte_offset, const U32 &p_var_len) {                            \
         _prop_##m_prop##_vec.clear();\
-        U16 elem_size = m_sub::struct_size_static();\
-        U16 elem_count = p_var_len / elem_size;\
-        for (U16 i = 0; i < elem_count; i++) {\
+        U32 elem_size = m_sub::struct_size_static();\
+        U32 elem_count = p_var_len / elem_size;\
+        for (U32 i = 0; i < elem_count; i++) {\
             m_sub v;\
             m_sub::deserialize(p_data, &v, p_byte_offset);\
             _prop_##m_prop##_vec.push_back(v);\
         }\
     }\
-    U16 __sub_##m_prop##_vec_element_count() const {\
+    U32 __sub_##m_prop##_vec_element_count() const {\
         return _prop_##m_prop##_vec.size();\
     }\
 
 template<class _Struct>
 struct __PKT_SubBinds {
     void (_Struct:: *method_serialize) (PKTByteVector *);
-    void (_Struct:: *method_deserialize) (PKTByteVector *, U16 *);
-    U16  (_Struct:: *method_vec_element_count) () const;
+    void (_Struct:: *method_deserialize) (PKTByteVector *, U32 *);
+    U32  (_Struct:: *method_vec_element_count) () const;
     void (_Struct:: *method_serialize_vec) (PKTByteVector *);
-    void (_Struct:: *method_deserialize_vec) (PKTByteVector *, U16 *, const U16 &);
+    void (_Struct:: *method_deserialize_vec) (PKTByteVector *, U32 *, const U32 &);
 };
 
 #define PKT_BIND_SUBPACK_PROPERTY(m_class, m_prop, m_size) {                                                                            \
@@ -390,7 +453,7 @@ struct __PKT_SubBinds {
 #define PKT_SUB_ALLOC_STATIC(m_sub)                                                                                                     \
     class m_sub;                                                                                                                        \
     U8 m_sub::_bound_slot = 0;                                                                                                          \
-    U16 m_sub::_struct_length = 0;                                                                                                      \
+    U32 m_sub::_struct_length = 0;                                                                                                      \
     std::vector<PropertyBinds<m_sub> *> m_sub::_prop_binds = std::vector<PropertyBinds<m_sub> *>();                                     \
     std::vector<__PKT_SubBinds<m_sub> *> m_sub::_sub_binds = std::vector<__PKT_SubBinds<m_sub> *>();                                    \
     std::map<U8, ByteProcessor<m_sub>> m_sub::_byte_procs = std::map<U8, ByteProcessor<m_sub>>();                                       \
@@ -588,7 +651,7 @@ class ByteProcessor {
 private:
     bool _is_vec;
     bool _is_sub;
-    U16  _sub_size;
+    U32  _sub_size;
     PropertyBinds<_Struct> *_prop_binds;
     __PKT_SubBinds<_Struct> *_sub_binds;
 
@@ -597,7 +660,7 @@ public:
     inline ByteProcessor(PropertyBinds<_Struct> *p_binds_ptr, bool p_is_vec = false)
         : _prop_binds(p_binds_ptr), _is_vec(p_is_vec), _is_sub(0) { }
     
-    inline static ByteProcessor subpack_proc(__PKT_SubBinds<_Struct> *p_sub_binds, const U16 &p_size, bool p_is_vec = false) {
+    inline static ByteProcessor subpack_proc(__PKT_SubBinds<_Struct> *p_sub_binds, const U32 &p_size, bool p_is_vec = false) {
         ByteProcessor bp;
         bp._is_vec = p_is_vec;
         bp._is_sub = true;
@@ -642,7 +705,7 @@ public:
         return _is_vec;
     }
 
-    inline U16 get_vec_element_count(_Struct *p_obj) const {
+    inline U32 get_vec_element_count(_Struct *p_obj) const {
 
         if (_is_sub && _is_vec) {
             return (p_obj->*(_sub_binds->method_vec_element_count))();
@@ -667,7 +730,7 @@ public:
         }
     }
 
-    inline U16 get_alloc_size(_Struct *p_obj) const {
+    inline U32 get_alloc_size(_Struct *p_obj) const {
         if (_is_sub) {
             return _sub_size;
         }
@@ -676,19 +739,19 @@ public:
         }
         switch (_prop_binds->property_type) {
             case TYPE_STR: {
-                return (U16) (((p_obj->*(_prop_binds->method_get_str))()).size());
+                return (U32) (((p_obj->*(_prop_binds->method_get_str))()).size());
             } break;
             case TYPE_POOLSTR: {
                 POOLSTR *_Ptr = (p_obj->*(_prop_binds->method_get_poolstr))();
-                U16 _Strlen = 0;
-                U16 _Pool_Size = (U16)_Ptr->size();
+                U32 _Strlen = 0;
+                U32 _Pool_Size = (U32)_Ptr->size();
                 if (!_Pool_Size)
                     return 0;
-                U16 _Pad_Count = _Pool_Size - 1;
-                for (U16 i = 0; i < _Pool_Size; i++) {
+                U32 _Pad_Count = _Pool_Size - 1;
+                for (U32 i = 0; i < _Pool_Size; i++) {
                     _Strlen += (*_Ptr)[i].size();
                 }
-                return (U16) (_Strlen + _Pad_Count);
+                return (U32) (_Strlen + _Pad_Count);
             } break;
             case TYPE_BYTE: {
                 return sizeof(char);
@@ -744,15 +807,15 @@ public:
 
 #define _PKT_BYTEPROC_SERIALIZE_VEC_CASE_(m_lower, m_upper) {                                                                           \
     std::vector<m_upper> *v_ptr = (p_obj->*(_prop_binds->method_get_##m_lower##_vec))();                                                \
-    for (U16 i = 0; i < v_ptr->size(); i++)                                                                                             \
+    for (U32 i = 0; i < v_ptr->size(); i++)                                                                                             \
         PKTFormatConverter::pack_##m_lower(v_ptr->at(i), p_dest);                                                                       \
 } break;                                                                                                                                \
 
 #define _PKT_BYTEPROC_DESERIALIZE_VEC_CASE_(m_lower, m_upper) {                                                                         \
     std::vector<m_upper> v_vec;                                                                                                         \
-    U16 elem_alloc_size = (U16) sizeof(m_upper);                                                                                        \
-    U16 elem_count = p_var_len / elem_alloc_size;                                                                                       \
-    for (U16 i = 0; i < elem_count; i++) {                                                                                              \
+    U32 elem_alloc_size = (U32) sizeof(m_upper);                                                                                        \
+    U32 elem_count = p_var_len / elem_alloc_size;                                                                                       \
+    for (U32 i = 0; i < elem_count; i++) {                                                                                              \
         m_upper v = PKTFormatConverter::unpack_##m_lower(p_data, *p_byte_offset);                                                       \
         v_vec.push_back(v);                                                                                                             \
         *p_byte_offset += elem_alloc_size;                                                                                              \
@@ -817,12 +880,13 @@ public:
         }
     }
 
-    inline void deserialize_property(PKTByteVector *p_data, _Struct *p_dest_obj, U16 *p_byte_offset, const U16 &p_var_len) {
+    inline void deserialize_property(PKTByteVector *p_data, _Struct *p_dest_obj, U32 *p_byte_offset, const U32 &p_var_len) {
         if (_is_sub) {
-            if (!_is_vec)
+            if (!_is_vec) {
                 return (p_dest_obj->*(_sub_binds->method_deserialize))(p_data, p_byte_offset);
-            else
+            } else {
                 return (p_dest_obj->*(_sub_binds->method_deserialize_vec))(p_data, p_byte_offset, p_var_len);
+            }
         }
         
         if (!_prop_binds || p_byte_offset == NULL) {
@@ -997,10 +1061,7 @@ inline POOLSTR PKTFormatConverter::unpack_poolstr(PKTByteVector *p_data, const U
 
     POOLSTR vec;
     STR _elem;
-    U16 _elem_idx = 0;
-
     for (int i = 0; i < p_len; i++) {
-
         const BYTE &b = p_data->at(p_offset + i);
         if (b != (BYTE) 0x0) {
             _elem.push_back((const char) b);
